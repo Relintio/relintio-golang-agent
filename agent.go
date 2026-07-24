@@ -44,7 +44,7 @@ type Agent struct {
 	stopOnce    sync.Once
 }
 
-const agentVersion = "0.1.0"
+const agentVersion = "0.1.1"
 
 type telemetryEvent struct {
 	ip        string
