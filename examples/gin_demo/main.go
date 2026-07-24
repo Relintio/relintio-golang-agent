@@ -13,8 +13,8 @@ func main() {
 	// Initialize Relintio Agent
 	agent := relintio.NewAgent(relintio.Config{
 		LicenseKey:   "YOUR_LICENSE_KEY",
-		ApiUrl:       "https://relintio.com/api",
-		SyncInterval: 30 * time.Second,
+		ApiUrl:       "https://api.relintio.com/v1",
+		SyncInterval: 10 * time.Second,
 	})
 
 	// Start background rules synchronization

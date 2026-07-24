@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"strings"
@@ -54,10 +55,10 @@ type telemetryEvent struct {
 
 func NewAgent(cfg Config) *Agent {
 	if cfg.ApiUrl == "" {
-		cfg.ApiUrl = "https://relintio.com/api"
+		cfg.ApiUrl = "https://api.relintio.com/v1"
 	}
 	if cfg.SyncInterval == 0 {
-		cfg.SyncInterval = 60 * time.Second
+		cfg.SyncInterval = 10 * time.Second
 	}
 
 	agent := &Agent{
@@ -75,16 +76,21 @@ func (a *Agent) StartSync() {
 	a.startOnce.Do(func() {
 		go func() {
 			// Run initial sync
-			a.syncRules()
-
-			ticker := time.NewTicker(a.config.SyncInterval)
-			defer ticker.Stop()
+			failures := 0
 
 			for {
+				success := a.syncRules()
+				if success {
+					failures = 0
+				} else if failures < 5 {
+					failures++
+				}
+				delay := a.nextSyncDelay(failures)
+				timer := time.NewTimer(delay)
 				select {
-				case <-ticker.C:
-					a.syncRules()
+				case <-timer.C:
 				case <-a.stopCh:
+					timer.Stop()
 					return
 				}
 			}
@@ -96,7 +102,18 @@ func (a *Agent) StopSync() {
 	a.stopOnce.Do(func() { close(a.stopCh) })
 }
 
-func (a *Agent) syncRules() {
+func (a *Agent) nextSyncDelay(failures int) time.Duration {
+	base := a.config.SyncInterval
+	if failures > 0 {
+		base *= time.Duration(1 << failures)
+		if base > 5*time.Minute {
+			base = 5 * time.Minute
+		}
+	}
+	return time.Duration(float64(base) * (0.8 + rand.Float64()*0.4))
+}
+
+func (a *Agent) syncRules() bool {
 	url := fmt.Sprintf("%s/agent/verify", strings.TrimRight(a.config.ApiUrl, "/"))
 	payload := map[string]interface{}{
 		"license_key":      a.config.LicenseKey,
@@ -108,41 +125,42 @@ func (a *Agent) syncRules() {
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return
+		return false
 	}
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
-		return
+		return false
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return
+		return false
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return
+		return false
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024+1))
 	if err != nil {
-		return
+		return false
 	}
 	if len(bodyBytes) > 1024*1024 {
-		return
+		return false
 	}
 
 	var res RuleResponse
 	if err := json.Unmarshal(bodyBytes, &res); err != nil {
-		return
+		return false
 	}
 
 	a.mu.Lock()
 	a.rules = res.Rules
 	a.mu.Unlock()
+	return true
 }
 
 type ThreatResult struct {

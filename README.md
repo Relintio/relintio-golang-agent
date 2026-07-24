@@ -8,6 +8,15 @@ Official Go middleware and SDK for integrating the Relintio WAF protection syste
 go get github.com/Relintio/relintio-golang-agent
 ```
 
+## Dashboard Deployment Workflow
+
+1. Open **Dashboard → Deployment**, select **Go**, and choose Gin or `net/http`.
+2. Download the prepared starter and register Relintio middleware before route handlers.
+3. Restart the binary, then open one public HTTP route.
+4. Enter that exact URL or public IP endpoint in Relintio and select **Verify target**.
+
+The SDK reports runtime kind `go` and its version during rule synchronization. Policy revisions are received automatically.
+
 ## Features
 
 - **Rule Cache Sync:** Periodically syncs active rules in a thread-safe background routine.
@@ -32,8 +41,8 @@ func main() {
     agent := relintio.NewAgent(relintio.Config{
         LicenseKey:   "YOUR_LICENSE_KEY",
         Domain:       "example.com",
-        ApiUrl:       "https://relintio.com/api",
-        SyncInterval: 60 * time.Second,
+        ApiUrl:       "https://api.relintio.com/v1",
+        SyncInterval: 10 * time.Second,
     })
     
     agent.StartSync()
