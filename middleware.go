@@ -3,39 +3,35 @@ package relintio
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 )
 
 func Middleware(agent *Agent) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Skip security check for internal challenge routes
-			if r.URL.Path == "/_relintio/challenge" || r.URL.Path == "/_relintio/verify" {
-				next.ServeHTTP(w, r)
-				return
-			}
-
-			res := agent.CheckRequest(r)
-			agent.SendTelemetry(r, res)
-
-			if res.Action == "block" {
+			// The passport check, the token exchange and the challenge round
+			// trip all live in Inspect, so this adapter and the gin one cannot
+			// drift apart on any of them.
+			switch verdict := agent.Inspect(r); verdict.Kind {
+			case VerdictBlock:
 				w.Header().Set("Content-Type", "text/html")
 				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprint(w, `<!DOCTYPE html><html><head><title>Access Denied</title><style>body{background:#000;color:#fff;font-family:sans-serif;padding:50px;text-align:center;}</style></head><body><h1>403 Forbidden</h1><p>Request blocked by Relintio WAF protection.</p></body></html>`)
-				return
-			}
+				fmt.Fprint(w, blockHTML)
 
-			if res.Action == "challenge" {
-				challengeURL := fmt.Sprintf("/_relintio/challenge?ref=%s", url.QueryEscape(r.URL.Path))
+			case VerdictPassport:
+				http.SetCookie(w, verdict.Cookie)
+				http.Redirect(w, r, verdict.Location, http.StatusFound)
+
+			case VerdictChallenge:
+				// The headers stay for clients that inspect the redirect rather
+				// than follow it: a React front end reads them to raise its own
+				// overlay instead of navigating the page away.
 				w.Header().Set("X-Relintio-Action", "challenge")
-				w.Header().Set("X-Relintio-Challenge-URL", challengeURL)
-				w.Header().Set("Content-Type", "text/html")
-				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprintf(w, `<!DOCTYPE html><html><head><title>Security Challenge</title></head><body><script>window.location.href="%s";</script></body></html>`, challengeURL)
-				return
-			}
+				w.Header().Set("X-Relintio-Challenge-URL", verdict.Location)
+				http.Redirect(w, r, verdict.Location, http.StatusFound)
 
-			next.ServeHTTP(w, r)
+			default:
+				next.ServeHTTP(w, r)
+			}
 		})
 	}
 }
