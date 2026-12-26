@@ -2,8 +2,8 @@ package relintio
 
 // Relintio agent protocol v2 — passport and request signing.
 //
-// Implements contracts/agent-protocol-v2.md and is verified against
-// contracts/passport-v2-vectors.json by the shared conformance suite.
+// Implements the platform's agent protocol contract and is verified against
+// the platform's passport conformance vectors by the shared conformance suite.
 //
 // Nothing here touches the network: the edge must keep deciding when the
 // control plane is unreachable, so a passport is verifiable with the licence

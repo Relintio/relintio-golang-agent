@@ -1,6 +1,6 @@
 package relintio
 
-// Conformance against contracts/passport-v2-vectors.json.
+// Conformance against the platform's passport conformance vectors.
 //
 // The vectors are shared by all twelve SDKs. A failure here means this agent
 // disagrees with the challenge server, which in production means visitors who

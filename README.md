@@ -71,7 +71,7 @@ r := gin.Default()
 r.Use(relintio.GinMiddleware(agent))
 ```
 
-Both adapters run the same decision path (`Agent.Inspect`), so they cannot disagree about a verdict. Neither exempts any path: `/_relintio/challenge` and `/_relintio/verify` used to be skipped, and since nothing here ever served either of them the skip was an unprotected path and nothing more.
+Both adapters run the same decision path (`Agent.Inspect`), so they cannot disagree about a verdict. Neither exempts any path.
 
 `StartSync` is guarded by a `sync.Once` and `StopSync` by another, so calling either twice is a no-op rather than a panic on a closed channel. The telemetry goroutine starts inside `NewAgent`, not inside `StartSync`.
 
@@ -101,15 +101,13 @@ The licence key is a **secret**. It signs outbound requests and mints passports,
 
 `condition` is `equals` for an exact match, `contains` for a substring, and `regex` for a real regular expression compiled with `regexp` and cached per pattern. `equals` and `contains` are both **case-insensitive** — an IPv6 address carries hex letters that runtimes render in different cases, and the same dashboard rule has to mean the same thing in all of them. A regex that does not compile never matches and never panics.
 
-An unrecognised `type` or `condition` never matches. That is deliberate: a rule that quietly means something other than what its author wrote is worse than one that does nothing. `regex` used to fall through to a substring test and `header` had no branch at all, which is why the semantics now live in `contracts/rule-conditions-v1.json` and are asserted vector by vector in `rules_test.go`.
+An `ip` pattern carrying a `/` is a CIDR range rather than a value: under `equals`, `203.0.113.0/24` asks whether the client address is inside the range. Both address families work, an address of one family is never inside a range of the other, and a prefix length out of bounds for its family holds nothing. That is how the dashboard's own IP rules accept a range, so the same rule covers the same addresses on every runtime.
 
-Then the thresholds:
+An unrecognised `type` or `condition` never matches. That is deliberate: a rule that quietly means something other than what its author wrote is worse than one that does nothing. The semantics live in the platform's shared rule-condition contract and are asserted vector by vector in `rules_test.go`.
 
-| Score | Action |
-| --- | --- |
-| 0–49 | Pass through |
-| 50–99 | Challenge |
-| 100+ | Block |
+Rules are additive. Each one that matches contributes its score and may escalate the action. A rule whose own action is `block` blocks; one marked `challenge` escalates unless something already said block.
+
+A running total escalates on its own as well, which is how two rules that each only ask for a challenge add up to a block. The two rungs it escalates on are not in this package: they are per-licence values delivered under `enforcement.rule_thresholds` in the synced ruleset, along with the score each action is worth. An agent that has not synced yet, or one talking to a control plane that predates the field, escalates nothing and honours each matched rule's own action.
 
 A block is `403` with a static HTML page. A challenge is a `302` to the hosted security check, plus `X-Relintio-Action: challenge` and `X-Relintio-Challenge-URL` for a client that inspects the redirect rather than following it — a React front end reads them to raise its own overlay.
 
@@ -125,11 +123,11 @@ Collapsing the middle case into the last is a bug another SDK shipped: the whole
 
 Telemetry is queued to a buffered channel of 1024 events and sent on the background goroutine as `/agent/log`. When the buffer is full the event is discarded rather than blocking the handler. The response is never read, so a rejected telemetry post is invisible from inside the process.
 
-**Clean traffic is sampled at 1%.** `AllowSampleRate` is fixed at `0.01` and must match `UsageMeterService::ALLOW_SAMPLE_RATE` on the platform, which multiplies a reported allow back up by it to estimate real traffic. Reporting every allowed request — which this SDK used to do — inflates the customer's meter a hundredfold against an install of the compiled engine on the same plan. It is a constant rather than a setting for that reason. Blocks, challenges, decoys and slows are never sampled: they are the security record, and the platform counts them at face value.
+**Clean traffic is sampled.** `AllowSampleRate` must match the platform's allow-sample rate. The platform multiplies a reported allow back up by that rate to estimate real traffic, so an agent sampling at its own rate reports a number the platform then corrects by the wrong constant, on the customer's bill. It is a constant rather than a setting for that reason. Blocks, challenges, decoys and slows are never sampled: they are the security record, and the platform counts them at face value.
 
 ## Passport v2
 
-The protocol-v2 primitives are here, exported, and checked against `contracts/passport-v2-vectors.json` by `passport_test.go`:
+The protocol-v2 primitives are here, exported, and checked against the platform's passport conformance vectors by `passport_test.go`:
 
 ```go
 const PassportCookie = "relintio_passport"
@@ -143,9 +141,9 @@ func ClampTTL(ttl int) int
 
 A token is `v2.<payload>.<signature>`: base64url JSON carrying an absolute expiry and a binding hash, signed with HMAC-SHA256 under the licence key. The binding is `sha256(licenceKey|userAgent|acceptLanguage)` truncated to 16 hex characters, over the **raw** header values — trimming or lowercasing them here makes this agent disagree with the challenge server, which locks out every visitor rather than a few. Verification is offline: `passport.go` imports no HTTP package at all, because the edge has to keep deciding when the control plane does not. Both the signature and the binding are compared in constant time, and `exp` is allowed 60 seconds of skew.
 
-The predecessor was `sha256("verified" + licenceKey)` — one constant string, identical for every visitor of a site. One leaked cookie bypassed the agent entirely until the key was rotated. `VerifyPassport` rejects anything not beginning `v2.`, so tokens in that form no longer pass.
+`VerifyPassport` rejects anything not beginning `v2.`, so the previous token format no longer passes. Installs still on it must upgrade.
 
-Both adapters wire this up, and neither used to — a visitor who solved a challenge was re-scored on the very next request and could be challenged again, a loop with no exit. `Agent.Inspect` now runs, in order:
+Both adapters wire this up, so a visitor who solved a challenge is not re-scored on the very next request. `Agent.Inspect` runs, in order:
 
 1. `VerifyPassportCookie` — a valid `relintio_passport` short-circuits to allow, before any scoring.
 2. `ExchangePassportToken` — a `?up_token=` handed back by the hosted page is verified, `ClampTTL`'d off the payload's `ttl`, minted into a `relintio_passport` cookie (`Path=/`, `HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS or behind `X-Forwarded-Proto: https`), and answered with a `302` to the same path with the query stripped, so the token does not linger in referrer headers. An `up_token` that does not verify is a block, not a pass: the only way to hold one is to have just solved the challenge.
@@ -163,9 +161,7 @@ X-Relintio-Nonce:     <24 chars of [A-Za-z0-9_-]>
 X-Relintio-Signature: v1=<64 hex>
 ```
 
-The signature is `HMAC-SHA256("v1:" + timestamp + ":" + nonce + ":" + sha256(body), licenceKey)`. The server checks the timestamp within ±300 seconds, the nonce unused within 600 seconds per credential, and the signature in constant time — and burns the nonce last, so a forged request cannot consume one the real agent is about to use.
-
-The server's `agent_signature_mode` has three settings. `off` checks nothing. `optional` accepts an absent signature but still rejects a bad one, so corrupting the header cannot be used as a downgrade. `required` rejects unsigned ingest with `401`, and is both the default and the steady state.
+The signature is `HMAC-SHA256("v1:" + timestamp + ":" + nonce + ":" + sha256(body), licenceKey)`. The server validates the signature, and rejects a stale timestamp or a reused nonce.
 
 Every call goes through the unexported `postSigned`, which marshals the payload **once** and hands that same `[]byte` to both `SigningHeaders` and the request body. This is the part that is easy to get wrong. Go's `map[string]interface{}` marshals in sorted key order, which looks deterministic enough to invite signing a map and letting something else encode it again; the moment a field type or an encoder changes, the signature covers bytes that were never transmitted, the server — which hashes what it received — rejects everything, and nothing in any log explains it. An endpoint added around `postSigned` rather than through it does not degrade gracefully; it `401`s, and the edge goes blind. `signing_test.go` catches exactly that by running a real request against an `httptest` server and recomputing the signature from the bytes that arrived.
 
@@ -173,7 +169,7 @@ Every call goes through the unexported `postSigned`, which marshals the payload 
 
 ## Challenge disabled
 
-`challenge_enabled` is a policy setting and it is also plan-gated: a licence without the bot challenge has it forced off server-side. Being over a monthly allowance used to do the same, and no longer does — overage warns and bills, and never takes a defence away.
+`challenge_enabled` is a policy setting and it is also plan-gated: a licence without the bot challenge has it forced off server-side. Being over a monthly allowance does not affect it: overage warns and bills, and never takes a defence away.
 
 Rather than have each agent read the flag, `/agent/challenge/init` refuses to issue a token when it is off and answers `200` with `{"status": "challenge_disabled", "fallback": "allow"|"block"}`. The `200` is deliberate — this is a policy answer, not an outage, and an agent that treated it as a failure would fail closed on a setting the customer turned off on purpose.
 
@@ -183,7 +179,7 @@ Do not confuse this with a failed call. `challenge_disabled` is a policy answer 
 
 ## Edge cases
 
-**Sync failure fails open.** `syncRules` returns false on a transport error, a non-`200`, a body over 1 MiB, or unparseable JSON, and leaves the previous rules in place. A `200` carrying no `rules` array counts as a failure for the same reason: an unknown status, an error envelope or an empty object is not a policy, and applying it as one would empty the cache and leave the site unprotected. That is what `quota_exceeded` used to do deliberately — a billing state switching off a defence — and what any unrecognised answer did by accident. Failures back off from `SyncInterval` by powers of two to a five-minute ceiling, with ±20% jitter on every interval so a fleet restarting together does not synchronize into a thundering herd. Until the first successful sync the rule set is empty and everything is allowed — a control-plane outage must never take a site down, but it does mean a cold start is unprotected for a moment, and unlike the Rust agent this one keeps no on-disk cache to shorten that window.
+**Sync failure fails open.** `syncRules` returns false on a transport error, a non-`200`, a body over 1 MiB, or unparseable JSON, and leaves the previous rules in place. A `200` carrying no `rules` array counts as a failure for the same reason: an unknown status, an error envelope or an empty object is not a policy, and applying it as one would empty the cache and leave the site unprotected. Going over an allowance warns and bills, and never withdraws protection. Failures back off from `SyncInterval` by powers of two to a five-minute ceiling, with jitter on every interval so a fleet restarting together does not synchronize into a thundering herd. The rule set is empty until the first successful sync and a control-plane outage must never take a site down, so complete a sync before putting an instance into rotation. This agent keeps no on-disk cache.
 
 **Machine callers are only as risky as your rules make them.** This agent scores nothing on its own: with no rules synchronized, curl and a browser are indistinguishable to it. That cuts the other way too — a broad `user_agent` contains rule will catch your uptime monitor and your webhook sender. Exclude health checks and inbound webhooks with explicit path rules, never by lowering protection globally, and never by carving out login, registration, checkout or password reset.
 
@@ -195,9 +191,71 @@ Do not confuse this with a failed call. `challenge_disabled` is a policy answer 
 
 Start in observe mode, watch a day of real traffic, and only then enforce. The dashboard shows what the agent scored and why, so the question to settle before enforcement is whether the traffic you expect is scored the way you expect.
 
-Run at least one deploy with `agent_signature_mode` at `optional` and the adoption page open. It records which credentials are signing and which are not, and that is the only way to know whether flipping to `required` will take part of the fleet dark.
+Before tightening signature enforcement for your account, run at least one deploy with the adoption page open. It records which credentials are signing and which are not, and that is the only way to know whether tightening will take part of the fleet dark.
 
 Call `StopSync` on shutdown. It closes the stop channel, which ends both the sync loop and the telemetry loop; without it there is nothing to end them and they run for the life of the process, against a server nobody is calling.
+
+## Protection layers
+
+Geo fencing, the VPN and proxy shield, SEO Safety and the Obsidian output layer
+reach this runtime as of this release. Before it they did not: a geo fence saved
+in the dashboard synced to nothing here, enforced nothing, and recorded no event
+saying it had been skipped.
+
+The policy arrives in a `layers` block on `/agent/verify`, and it is **opted into
+rather than pushed**. The agent sends `layers_version` on every sync; a control
+plane that does not recognise the version answers without the block, and an
+agent that does not send it receives the payload it always did. That handshake is
+why upgrading is safe in either direction.
+
+| Layer | Where it sits | What it records |
+| --- | --- | --- |
+| Trap paths | Immediately after the licence's bypass paths | `honeypot` |
+| SEO Safety | After the licence allowlist, before the shared blocklist | `seo_safety`, `seo_disabled_crawler`, `fake_crawler`, `seo_unverified` |
+| Geo fence | Between the shared address list and the shared range list | `geo_soft`, `geo_undetermined` |
+| VPN and proxy shield | After the shared lists, before your own rules | `vpn_proxy`, `vpn_unresolved` |
+| Obsidian | On the response, after the request was allowed | not a decision |
+
+Those reason codes are the same strings every runtime on the fleet writes, so an
+entry in your event log does not say which package produced it. The order is the
+same too, and it is not arbitrary: `contracts/policy-layers-v1.json` in the
+platform repository states it, carries vectors for it, and a cross-runtime suite
+drives those vectors through every agent.
+
+### Fail-open is the rule, not the aspiration
+
+**No layer here blocks, challenges or delays a request because a lookup failed,
+timed out, or because the control plane is unreachable.** Nothing in the decision
+path makes a network call at all. A country and a reverse DNS name are read from
+a cache the agent fills in the background; a miss leaves the fact unresolved, the
+layer stands aside, and the reason it stood aside is recorded rather than
+swallowed. A CDN country header is read first and costs nothing, which is where
+almost all traffic resolves.
+
+Two consequences worth knowing before you rely on either. The first request from
+an address your CDN did not label is served with the country unresolved, so the
+fence does not apply to it; put a country header in front of the agent if that
+matters. And an unresolved country is allowed on **both** geo modes here,
+including an allowlist, and recorded as `geo_undetermined`. The thin-wire agents
+refuse it under an allowlist; this one does not, because refusing there is
+refusing on an answer nobody could give.
+
+### Obsidian
+
+The middleware owns the response, so the injection is applied to HTML bodies
+here and the capability is reported as `body`. A response that is not HTML, is
+compressed, or is larger than the buffering ceiling goes out exactly as your
+application wrote it. The trap path and the camouflage class names are derived
+per licence and arrive in the policy; this package holds neither, which is why
+reading it tells an attacker nothing about any one site.
+
+`ObsidianCapability()` reports what this agent can do with the layer and
+`ObsidianInjection()` hands you the markup, for an install that renders through
+something the middleware does not wrap.
+
+Country and reverse DNS are resolved by this agent itself, so all four layers
+enforce here without help. `CheckFacts` is the door for a deployment that already
+knows a visitor's country or reverse DNS name and would rather supply it.
 
 ## Links
 

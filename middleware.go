@@ -30,7 +30,26 @@ func Middleware(agent *Agent) func(http.Handler) http.Handler {
 				http.Redirect(w, r, verdict.Location, http.StatusFound)
 
 			default:
-				next.ServeHTTP(w, r)
+				// Obsidian, which shapes a response rather than deciding about
+				// a request. It runs only on the allow path, so it can neither
+				// refuse nor delay anything: the worst it can do is hand the
+				// body out exactly as the application wrote it.
+				layers := agent.Layers()
+				ApplyObsidianHeaders(w.Header(), layers)
+
+				injection := BuildObsidianInjection(layers)
+
+				// Never on an asset. This appends markup to a response body,
+				// which is correct for a document and corruption for a PNG.
+				if injection == "" || isStaticAssetPath(r.URL.Path) {
+					next.ServeHTTP(w, r)
+
+					return
+				}
+
+				shaping := &obsidianWriter{ResponseWriter: w, injection: injection}
+				next.ServeHTTP(shaping, r)
+				shaping.flush()
 			}
 		})
 	}

@@ -4,7 +4,7 @@ package relintio
 //
 // One: an allowed request is sampled, at the one rate the whole fleet uses.
 // The platform multiplies a reported ALLOW back up by
-// UsageMeterService::ALLOW_SAMPLE_RATE, so an agent reporting all of them
+// the platform's allow-sample rate, so an agent reporting all of them
 // inflates the customer's meter a hundredfold, and an agent reporting none of
 // them leaves their dashboard showing no clean traffic at all.
 //
@@ -22,10 +22,10 @@ import (
 
 func TestAllowSampleRateIsOnePercent(t *testing.T) {
 	// The literal is the point: it has to match
-	// UsageMeterService::ALLOW_SAMPLE_RATE on the platform, and the platform
+	// the platform's allow-sample rate, and the platform
 	// cannot read this file to find out.
 	if AllowSampleRate != 0.01 {
-		t.Fatalf("AllowSampleRate = %v, want 0.01 to match UsageMeterService::ALLOW_SAMPLE_RATE", AllowSampleRate)
+		t.Fatalf("AllowSampleRate = %v, want 0.01 to match the platform's allow-sample rate", AllowSampleRate)
 	}
 }
 
