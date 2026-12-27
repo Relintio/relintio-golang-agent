@@ -59,6 +59,21 @@ type Layers struct {
 	CamouflageTokens   []string `json:"camouflage_tokens"`
 	HoneypotPlantPath  string   `json:"honeypot_plant_path"`
 	HoneypotWatchPaths []string `json:"honeypot_watch_paths"`
+
+	BotPolicyExplicit          bool     `json:"bot_policy_explicit"`
+	BotActionSearchCrawlers    string   `json:"bot_action_search_crawlers"`
+	BotActionSEOScanners       string   `json:"bot_action_seo_scanners"`
+	BotActionPlatformBots      string   `json:"bot_action_platform_bots"`
+	BotActionAIBots            string   `json:"bot_action_ai_bots"`
+	BotActionMaliciousScanners string   `json:"bot_action_malicious_scanners"`
+	BotActionBadBots           string   `json:"bot_action_bad_bots"`
+	SigGoogleSearch            []string `json:"sig_google_search"`
+	SigSearchCrawlers          []string `json:"sig_search_crawlers"`
+	SigSEOScanners             []string `json:"sig_seo_scanners"`
+	SigPlatformBots            []string `json:"sig_platform_bots"`
+	SigAIBots                  []string `json:"sig_ai_bots"`
+	SigMaliciousScanners       []string `json:"sig_malicious_scanners"`
+	SigBadBots                 []string `json:"sig_bad_bots"`
 }
 
 // LayerFacts is one request as the layers see it, with everything that needs
@@ -177,12 +192,73 @@ func HoneypotVerdict(layers *Layers, path string) LayerVerdict {
 // Googlebot costs a forward-confirmed reverse DNS lookup, and a crawler that was
 // admitted to fetch the page does not need to be re-identified to fetch the
 // stylesheet.
+func botActionVerdict(prefix, action string) LayerVerdict {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "block":
+		return LayerVerdict{Action: "block", Reason: prefix + "_block"}
+	case "challenge":
+		return LayerVerdict{Action: "block", Reason: prefix + "_challenge"}
+	case "log":
+		return LayerVerdict{Action: "allow", Reason: prefix + "_log"}
+	default:
+		return LayerVerdict{Action: "allow", Reason: prefix + "_allow"}
+	}
+}
+
+func botPolicyVerdict(layers *Layers, ranges *RangeSets, facts LayerFacts, lowered string) LayerVerdict {
+	if lowered == "" {
+		return LayerVerdict{}
+	}
+
+	if containsAny(lowered, layers.SigMaliciousScanners) {
+		return botActionVerdict("malicious_scanner", layers.BotActionMaliciousScanners)
+	}
+
+	claimsSearch := containsAny(lowered, layers.SigGoogleSearch) || containsAny(lowered, layers.SigSearchCrawlers)
+	if claimsSearch {
+		verified := facts.CrawlerVerified
+		if verified == nil && ranges.PublishedCrawler(facts.IP) {
+			published := true
+			verified = &published
+		}
+		if verified == nil && ranges.ConfirmedSpoofer(facts.IP) {
+			refuted := false
+			verified = &refuted
+		}
+		if verified == nil {
+			return LayerVerdict{Action: "aside", Reason: ReasonSEOUnverified}
+		}
+		if *verified {
+			return botActionVerdict("search_crawler", layers.BotActionSearchCrawlers)
+		}
+		return botActionVerdict("bad_bot", layers.BotActionBadBots)
+	}
+
+	if containsAny(lowered, layers.SigAIBots) {
+		return botActionVerdict("ai_bot", layers.BotActionAIBots)
+	}
+	if containsAny(lowered, layers.SigSEOScanners) {
+		return botActionVerdict("seo_scanner", layers.BotActionSEOScanners)
+	}
+	if containsAny(lowered, layers.SigPlatformBots) {
+		return botActionVerdict("platform_bot", layers.BotActionPlatformBots)
+	}
+	if containsAny(lowered, layers.SigBadBots) {
+		return botActionVerdict("bad_bot", layers.BotActionBadBots)
+	}
+
+	return LayerVerdict{}
+}
+
 func SEOVerdict(layers *Layers, ranges *RangeSets, facts LayerFacts) LayerVerdict {
 	if layers == nil || isStaticAssetPath(facts.Path) {
 		return LayerVerdict{}
 	}
 
 	lowered := strings.ToLower(facts.UserAgent)
+	if layers.BotPolicyExplicit {
+		return botPolicyVerdict(layers, ranges, facts, lowered)
+	}
 
 	// The one answer, from whichever evidence has it.
 	//

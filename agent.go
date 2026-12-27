@@ -360,7 +360,7 @@ func (a *Agent) syncRules() bool {
 
 // LayersVersion is the layer contract this agent implements, echoed on every
 // sync. See contracts/policy-layers-v1.json.
-const LayersVersion = 1
+const LayersVersion = 2
 
 // ApplyPolicy applies a /agent/verify body without making the call.
 //
